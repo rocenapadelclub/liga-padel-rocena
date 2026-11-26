@@ -4,988 +4,823 @@ import pandas as pd
 import hmac
 import hashlib
 import secrets as pysecrets
-import string
 import re
 import unicodedata
 from gspread.utils import rowcol_to_a1
+from datetime import datetime
 
-# =====================================================
-# 1. CONFIGURACIÓN
-# =====================================================
-
-st.set_page_config(
-    page_title="Liga de Pádel Roceña",
-    page_icon="🎾",
-    layout="centered"
-)
+st.set_page_config(page_title="Liga de Pádel Roceña", page_icon="🎾", layout="wide")
 
 st.markdown("""
 <style>
-    .block-container {
-        max-width: 900px;
-        padding-top: 1.5rem;
-        padding-bottom: 3rem;
-    }
-    div.stButton > button {
-        width: 100%;
-        border-radius: 10px;
-        min-height: 42px;
-    }
-    [data-testid="stMetric"] {
-        background: rgba(128,128,128,0.08);
-        padding: 10px;
-        border-radius: 10px;
-    }
+.block-container {max-width: 1200px; padding-top: 1.2rem; padding-bottom: 3rem;}
+div.stButton > button {width: 100%; border-radius: 9px; min-height: 40px;}
+[data-testid="stMetric"] {background: rgba(128,128,128,.08); padding: 10px; border-radius: 10px;}
 </style>
 """, unsafe_allow_html=True)
 
 st.title("🎾 Liga de Pádel Roceña")
+USER_HEADERS = ["Usuario", "Password_hash", "Jugador", "Rol", "Activo"]
+PHASES = ["Fase 1", "Fase 2", "Fase 3"]
+DIVISIONS = ["D1", "D2", "D3"]
+PLAYERS_HEADERS = ["ID", "Jugador", "Nivel_Inicial", "Activo"]
+PHASE_HEADERS = ["Fase", "Estado", "Fecha_Inicio", "Fecha_Fin", "Notas"]
+DIVISION_HEADERS = ["Fase", "Division", "Jugador", "Procedencia"]
+MATCH_HEADERS = [
+    "Partido_ID", "Fase", "Division", "Jornada", "Fecha", "Hora", "Pista",
+    "Pareja_A_1", "Pareja_A_2", "Pareja_B_1", "Pareja_B_2",
+    "Sets_A", "Sets_B",
+    "Set1_A", "Set1_B",
+    "Set2_A", "Set2_B",
+    "Set3_A", "Set3_B",
+    "Jugado", "Observaciones"
+]
 
-USERS_HEADERS = ["Usuario", "Password_hash", "Jugador", "Rol", "Activo"]
-PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+CLASS_HEADERS = [
+    "Tipo", "Fase", "Division", "Jugador", "Posicion", "PJ", "PG", "PP",
+    "Ratio", "Sets_Favor", "Sets_Contra", "Diferencia_Sets",
+    "Juegos_Favor", "Juegos_Contra", "Diferencia_Juegos", "Fecha_Cierre"
+]
 
+def norm(x):
+    return str(x or "").strip().lower()
 
-# =====================================================
-# 2. FUNCIONES AUXILIARES
-# =====================================================
-
-def normalizar(texto):
-    return str(texto).strip().lower()
-
-
-def normalizar_nombre(texto):
-    texto = unicodedata.normalize("NFKD", str(texto))
-    texto = "".join(c for c in texto if not unicodedata.combining(c))
-    return re.sub(r"\s+", " ", texto).strip().lower()
-
-
-def separar_jugadores(texto):
-    return [
-        nombre.strip()
-        for nombre in str(texto).split("/")
-        if nombre.strip()
-    ]
-
-
-def es_jugado(valor):
-    return normalizar(valor) in ["si", "sí", "yes", "true", "1"]
-
-
-def columna_letra(numero):
-    return rowcol_to_a1(1, numero).replace("1", "")
-
+def norm_name(x):
+    x = unicodedata.normalize("NFKD", str(x or ""))
+    x = "".join(c for c in x if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", x).strip().lower()
 
 def hash_password(password):
     salt = pysecrets.token_hex(16)
     iterations = 200000
-    digest = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt.encode("utf-8"),
-        iterations
-    ).hex()
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), iterations).hex()
     return f"pbkdf2_sha256${iterations}${salt}${digest}"
 
-
-def verificar_password(password, valor_guardado):
+def verify_password(password, stored):
     try:
-        algoritmo, iteraciones, salt, digest_guardado = valor_guardado.split("$", 3)
-        if algoritmo != "pbkdf2_sha256":
+        algorithm, iterations, salt, digest_saved = stored.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
             return False
-
-        digest = hashlib.pbkdf2_hmac(
-            "sha256",
-            password.encode("utf-8"),
-            salt.encode("utf-8"),
-            int(iteraciones)
-        ).hex()
-
-        return hmac.compare_digest(digest, digest_guardado)
-    except (ValueError, TypeError):
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), int(iterations)).hex()
+        return hmac.compare_digest(digest, digest_saved)
+    except Exception:
         return False
 
+def gen_password():
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(pysecrets.choice(alphabet) for _ in range(10))
 
-def generar_password():
-    return "".join(pysecrets.choice(PASSWORD_ALPHABET) for _ in range(10))
-
-
-def generar_usuario(nombre, usuarios_existentes):
-    base = unicodedata.normalize("NFKD", str(nombre))
+def gen_username(name, existing):
+    base = unicodedata.normalize("NFKD", str(name))
     base = "".join(c for c in base if not unicodedata.combining(c))
-    base = re.sub(r"[^a-zA-Z0-9]+", ".", base.lower()).strip(".")
-    base = base or "jugador"
-
-    candidato = base
-    contador = 2
-    existentes = {normalizar(u) for u in usuarios_existentes}
-
-    while candidato in existentes:
-        candidato = f"{base}{contador}"
-        contador += 1
-
-    return candidato
-
-
-# =====================================================
-# 3. CONEXIÓN GOOGLE SHEETS
-# =====================================================
+    base = re.sub(r"[^a-zA-Z0-9]+", ".", base.lower()).strip(".") or "jugador"
+    candidate, n = base, 2
+    existing = {norm(x) for x in existing}
+    while candidate in existing:
+        candidate = f"{base}{n}"
+        n += 1
+    return candidate
 
 @st.cache_resource
-def conectar_google():
+def connect_google():
     credentials = dict(st.secrets["gcp_service_account"])
     gc = gspread.service_account_from_dict(credentials)
-    spreadsheet = gc.open_by_key(st.secrets["spreadsheet_id"])
-
-    ws_partidos = spreadsheet.worksheet("Partidos")
-    ws_jugadores = spreadsheet.worksheet("Jugadores")
-
-    try:
-        ws_usuarios = spreadsheet.worksheet("Usuarios")
-    except gspread.WorksheetNotFound:
-        ws_usuarios = spreadsheet.add_worksheet(
-            title="Usuarios",
-            rows=100,
-            cols=len(USERS_HEADERS)
-        )
-        ws_usuarios.update(range_name="A1:E1", values=[USERS_HEADERS])
-
-    # Si la pestaña ya existía pero estaba vacía, crea los encabezados.
-    if not ws_usuarios.get_all_values():
-        ws_usuarios.update(range_name="A1:E1", values=[USERS_HEADERS])
-
-    return ws_partidos, ws_jugadores, ws_usuarios
-
+    book = gc.open_by_key(st.secrets["spreadsheet_id"])
+    required = {
+        "Jugadores": PLAYERS_HEADERS,
+        "Fases": PHASE_HEADERS,
+        "Divisiones": DIVISION_HEADERS,
+        "Partidos": MATCH_HEADERS,
+        "Clasificaciones": CLASS_HEADERS,
+        "Usuarios": USER_HEADERS,
+    }
+    worksheets = {}
+    for name, headers in required.items():
+        try:
+            ws = book.worksheet(name)
+        except gspread.WorksheetNotFound:
+            ws = book.add_worksheet(title=name, rows=300, cols=max(len(headers), 15))
+            ws.update(range_name="A1", values=[headers])
+        if not ws.get_all_values():
+            ws.update(range_name="A1", values=[headers])
+        worksheets[name] = ws
+    return worksheets
 
 try:
-    ws_partidos, ws_jugadores, ws_usuarios = conectar_google()
+    W = connect_google()
 except Exception as e:
-    st.error("No se ha podido conectar con Google Sheets.")
-    st.error(str(e))
+    st.error("No se ha podido conectar con Google Sheets. Comprueba los secretos y los permisos.")
+    st.exception(e)
     st.stop()
 
+def records(sheet):
+    return W[sheet].get_all_records()
 
-# =====================================================
-# 4. LECTURA Y ESCRITURA DE DATOS
-# =====================================================
+def read_players():
+    return [str(r.get("Jugador", "")).strip() for r in records("Jugadores")
+            if str(r.get("Jugador", "")).strip() and norm(r.get("Activo", "Si")) in ("si","sí","1","true","activo")]
 
-def leer_jugadores():
-    valores = ws_jugadores.get_all_records()
-    nombres = [
-        str(fila.get("Jugador", "")).strip()
-        for fila in valores
-        if str(fila.get("Jugador", "")).strip()
-    ]
-    return nombres
+def read_users():
+    out = []
+    for r in records("Usuarios"):
+        if str(r.get("Usuario", "")).strip():
+            out.append({"usuario":str(r.get("Usuario","")).strip(),
+                        "password_hash":str(r.get("Password_hash","")).strip(),
+                        "jugador":str(r.get("Jugador","")).strip(),
+                        "rol":norm(r.get("Rol","jugador")),
+                        "activo":str(r.get("Activo","Si")).strip()})
+    return out
 
+def read_matches():
+    rows = W["Partidos"].get_all_records()
+    return [dict(r, _row=i+2) for i, r in enumerate(rows) if str(r.get("Partido_ID","")).strip()]
 
-def leer_usuarios():
-    valores = ws_usuarios.get_all_records()
-    usuarios = []
+def read_divisions():
+    return records("Divisiones")
 
-    for fila in valores:
-        usuario = str(fila.get("Usuario", "")).strip()
-        if not usuario:
-            continue
+def read_phases():
+    return records("Fases")
 
-        usuarios.append({
-            "usuario": usuario,
-            "password_hash": str(fila.get("Password_hash", "")).strip(),
-            "jugador": str(fila.get("Jugador", "")).strip(),
-            "rol": str(fila.get("Rol", "jugador")).strip().lower(),
-            "activo": str(fila.get("Activo", "Si")).strip()
-        })
+def active_members(phase, division=None):
+    rows = [r for r in read_divisions() if norm(r.get("Fase")) == norm(phase)]
+    if division:
+        rows = [r for r in rows if norm(r.get("Division")) == norm(division)]
+    return [str(r.get("Jugador","")).strip() for r in rows if str(r.get("Jugador","")).strip()]
 
-    return usuarios
-
-
-def leer_datos():
-    valores = ws_partidos.get_all_values()
-
-    if not valores:
-        raise ValueError("La pestaña Partidos está vacía.")
-
-    headers = [h.strip() for h in valores[0]]
-    columnas = {
-        normalizar(h): i + 1
-        for i, h in enumerate(headers)
-    }
-
-    requeridas = [
-        "jornada", "partido", "jugadores_a",
-        "jugadores_b", "sets_a", "sets_b", "jugado"
-    ]
-
-    faltantes = [c for c in requeridas if c not in columnas]
-    if faltantes:
-        raise ValueError(
-            f"Faltan columnas en Google Sheets: {faltantes}"
-        )
-
-    registros = []
-
-    for numero_fila, fila in enumerate(valores[1:], start=2):
-        if not any(str(x).strip() for x in fila):
-            continue
-
-        registro = {}
-        for nombre, columna in columnas.items():
-            indice = columna - 1
-            registro[nombre] = (
-                fila[indice] if indice < len(fila) else ""
-            )
-
-        registro["_fila"] = numero_fila
-        registros.append(registro)
-
-    return registros, columnas
-
-
-def guardar_resultado(fila, sets_a, sets_b, columnas):
-    datos = [
-        {
-            "range": f"{columna_letra(columnas['sets_a'])}{fila}",
-            "values": [[sets_a]]
-        },
-        {
-            "range": f"{columna_letra(columnas['sets_b'])}{fila}",
-            "values": [[sets_b]]
-        },
-        {
-            "range": f"{columna_letra(columnas['jugado'])}{fila}",
-            "values": [["Si"]]
-        }
-    ]
-    ws_partidos.batch_update(datos)
-
-
-# =====================================================
-# 5. AUTENTICACIÓN
-# =====================================================
-
-def autenticar(usuario_introducido, password_introducida, usuarios):
-    admin_usuario = str(st.secrets.get("admin_username", "admin")).strip()
+def authenticate(username, password, users):
+    admin_user = str(st.secrets.get("admin_username", "admin")).strip()
     admin_password = str(st.secrets["app_password"])
-
-    if (
-        normalizar(usuario_introducido) == normalizar(admin_usuario)
-        and hmac.compare_digest(
-            password_introducida.encode("utf-8"),
-            admin_password.encode("utf-8")
-        )
-    ):
-        return {
-            "usuario": admin_usuario,
-            "rol": "admin",
-            "jugador": ""
-        }
-
-    for cuenta in usuarios:
-        if normalizar(cuenta["usuario"]) != normalizar(usuario_introducido):
-            continue
-
-        if normalizar(cuenta["activo"]) not in ["si", "sí", "true", "1", "activo"]:
-            return None
-
-        if verificar_password(
-            password_introducida,
-            cuenta["password_hash"]
-        ):
-            return {
-                "usuario": cuenta["usuario"],
-                "rol": "jugador",
-                "jugador": cuenta["jugador"]
-            }
-
+    if norm(username) == norm(admin_user) and hmac.compare_digest(password.encode(), admin_password.encode()):
+        return {"usuario":admin_user, "rol":"admin", "jugador":""}
+    for u in users:
+        if norm(u["usuario"]) == norm(username):
+            if norm(u["activo"]) not in ("si","sí","true","1","activo"):
+                return None
+            if verify_password(password, u["password_hash"]):
+                return {"usuario":u["usuario"], "rol":"jugador", "jugador":u["jugador"]}
     return None
 
-
-def mostrar_login(usuarios):
+users = read_users()
+if not st.session_state.get("authenticated"):
     st.subheader("Acceso a la liga")
-
-    with st.form("login_form"):
-        usuario = st.text_input("Usuario")
+    with st.form("login"):
+        username = st.text_input("Usuario")
         password = st.text_input("Contraseña", type="password")
-        entrar = st.form_submit_button(
-            "Entrar",
-            use_container_width=True
-        )
-
-    if entrar:
-        identidad = autenticar(usuario, password, usuarios)
-
-        if identidad:
+        submit = st.form_submit_button("Entrar", use_container_width=True)
+    if submit:
+        identity = authenticate(username, password, users)
+        if identity:
             st.session_state["authenticated"] = True
-            st.session_state["identidad"] = identidad
+            st.session_state["identity"] = identity
             st.rerun()
         else:
             st.error("Usuario o contraseña incorrectos, o cuenta inactiva.")
-
-
-try:
-    usuarios = leer_usuarios()
-except Exception as e:
-    st.error(f"No se han podido leer las cuentas de usuario: {e}")
     st.stop()
 
-if not st.session_state.get("authenticated", False):
-    mostrar_login(usuarios)
-    st.stop()
-
-identidad = st.session_state.get("identidad", {})
-es_admin = identidad.get("rol") == "admin"
-jugador_actual = identidad.get("jugador", "")
-
-# Comprueba que la cuenta de jugador sigue activa y asociada a un jugador.
-if not es_admin:
-    cuenta_actual = next(
-        (
-            u for u in usuarios
-            if normalizar(u["usuario"]) == normalizar(identidad.get("usuario", ""))
-        ),
-        None
-    )
-
-    if (
-        cuenta_actual is None
-        or normalizar(cuenta_actual["activo"]) not in ["si", "sí", "true", "1", "activo"]
-        or not jugador_actual
-    ):
+identity = st.session_state.get("identity", {})
+is_admin = identity.get("rol") == "admin"
+current_player = identity.get("jugador", "")
+if not is_admin:
+    current_user = next((u for u in users if norm(u["usuario"]) == norm(identity.get("usuario"))), None)
+    if not current_user or norm(current_user["activo"]) not in ("si","sí","true","1","activo") or not current_player:
         st.session_state.clear()
-        st.error("Tu cuenta está inactiva o no está correctamente configurada.")
+        st.error("Cuenta inactiva o sin jugador asociado.")
         st.stop()
 
+players = read_players()
+matches = read_matches()
+phases = read_phases()
+divisions = read_divisions()
+phase_names = [str(r.get("Fase")) for r in phases if str(r.get("Fase","")).strip()] or PHASES
+phase_status = {str(r.get("Fase")):str(r.get("Estado","")) for r in phases}
+default_phase = next((p for p in phase_names if norm(phase_status.get(p)) == "en curso"), phase_names[0])
+st.caption(f"Sesión: {'Administrador' if is_admin else current_player}")
 
-# =====================================================
-# 6. CARGAR INFORMACIÓN DE LA LIGA
-# =====================================================
+def participants(match):
+    return [str(match.get(k,"")).strip() for k in ("Pareja_A_1","Pareja_A_2","Pareja_B_1","Pareja_B_2") if str(match.get(k,"")).strip()]
 
-try:
-    partidos, columnas = leer_datos()
-    lista_jugadores = leer_jugadores()
-except Exception as e:
-    st.error(f"Error leyendo los datos: {e}")
-    st.stop()
+def is_played(match):
+    return norm(match.get("Jugado")) in ("si","sí","true","1")
 
-
-# =====================================================
-# 7. FUNCIONES DE PERMISOS Y PRESENTACIÓN
-# =====================================================
-
-def participa_en_partido(nombre_jugador, partido):
-    participantes = (
-        separar_jugadores(partido["jugadores_a"])
-        + separar_jugadores(partido["jugadores_b"])
-    )
-    return any(
-        normalizar_nombre(nombre_jugador) == normalizar_nombre(nombre)
-        for nombre in participantes
-    )
-
-
-def validar_resultado(sets_a, sets_b):
+def valid_score(a, b):
+    return (a == 2 and b in (0,1)) or (b == 2 and a in (0,1))
+def valid_set(a, b):
     return (
-        (sets_a == "2" and sets_b in ["0", "1"])
-        or
-        (sets_b == "2" and sets_a in ["0", "1"])
+        (a == 6 and 0 <= b <= 4) or
+        (b == 6 and 0 <= a <= 4) or
+        (a == 7 and b in (5, 6)) or
+        (b == 7 and a in (5, 6))
     )
 
+def parse_match_score(data):
+    sets = []
+    for i in range(1, 4):
+        a = str(data.get(f"Set{i}_A", "")).strip()
+        b = str(data.get(f"Set{i}_B", "")).strip()
 
-def mostrar_partido(partido, modo, prefijo):
-    fila = partido["_fila"]
-    jugadores_a = partido["jugadores_a"]
-    jugadores_b = partido["jugadores_b"]
-    fecha = partido.get("fecha", "")
-    ya_jugado = es_jugado(partido["jugado"])
+        if not a and not b:
+            continue
 
-    es_participante = (
-        es_admin or participa_en_partido(jugador_actual, partido)
-    )
+        if not a or not b:
+            raise ValueError(f"Falta el marcador del set {i}.")
 
-    puede_introducir = (
-        es_admin or (es_participante and not ya_jugado)
-    )
+        a, b = int(a), int(b)
 
-    with st.container(border=True):
-        st.markdown(f"**Jornada {partido['jornada']} · Partido {partido['partido']}**")
+        if not valid_set(a, b):
+            raise ValueError(f"Marcador inválido en el set {i}: {a}-{b}.")
 
-        if fecha:
-            st.caption(f"📅 {fecha}")
+        sets.append((a, b))
 
-        col_a, col_vs, col_b = st.columns([4, 1, 4])
+    if len(sets) < 2:
+        raise ValueError("Debes introducir al menos dos sets.")
 
-        with col_a:
-            st.markdown(f"**{jugadores_a}**")
-        with col_vs:
-            st.markdown("### VS")
-        with col_b:
-            st.markdown(f"**{jugadores_b}**")
+    wins_a = sum(1 for a, b in sets if a > b)
+    wins_b = sum(1 for a, b in sets if b > a)
 
-        if ya_jugado:
-            st.success(
-                f"Resultado: {partido['sets_a']} - {partido['sets_b']}"
-            )
-        else:
-            st.warning("Pendiente de resultado")
+    if wins_a == 2 and len(sets) == 2:
+        pass
+    elif wins_b == 2 and len(sets) == 2:
+        pass
+    elif wins_a == 1 and wins_b == 1 and len(sets) == 3:
+        if sets[2][0] == sets[2][1]:
+            raise ValueError("El tercer set no puede terminar empatado.")
+    else:
+        raise ValueError("El resultado debe terminar 2-0, 2-1, 0-2 o 1-2.")
 
-        # Los jugadores solo pueden introducir resultados desde su calendario.
-        # El administrador puede introducir o corregir cualquier resultado.
-        if puede_introducir and (modo == "admin" or modo == "mi_calendario"):
-            if es_admin or not ya_jugado:
-                with st.form(f"resultado_{prefijo}_{fila}"):
-                    st.markdown(
-                        "**Introducir resultado**"
-                        if not ya_jugado
-                        else "**Corregir resultado (administrador)**"
-                    )
+    return sets, wins_a, wins_b
 
-                    opciones = ["", "0", "1", "2"]
-                    actual_a = str(partido["sets_a"]).strip()
-                    actual_b = str(partido["sets_b"]).strip()
+def format_match_score(data):
+    try:
+        sets, wins_a, wins_b = parse_match_score(data)
+        detail = " / ".join(f"{a}-{b}" for a, b in sets)
+        return f"{detail}  ({wins_a}-{wins_b})"
+    except Exception:
+        return "Pendiente de resultado"
+ def get_match_stats(m):
+    set_keys = [
+        "Set1_A", "Set1_B", "Set2_A",
+        "Set2_B", "Set3_A", "Set3_B"
+    ]
 
-                    c1, c2 = st.columns(2)
+    if any(str(m.get(k, "")).strip() for k in set_keys):
+        sets, wins_a, wins_b = parse_match_score(m)
 
-                    with c1:
-                        sets_a = st.selectbox(
-                            "Sets pareja A",
-                            opciones,
-                            index=opciones.index(actual_a) if actual_a in opciones else 0,
-                            key=f"sa_{prefijo}_{fila}"
-                        )
+        games_a = sum(a for a, b in sets)
+        games_b = sum(b for a, b in sets)
 
-                    with c2:
-                        sets_b = st.selectbox(
-                            "Sets pareja B",
-                            opciones,
-                            index=opciones.index(actual_b) if actual_b in opciones else 0,
-                            key=f"sb_{prefijo}_{fila}"
-                        )
+        return wins_a, wins_b, games_a, games_b
 
-                    guardar = st.form_submit_button(
-                        "Guardar resultado",
-                        use_container_width=True
-                    )
+    # Compatibilidad con resultados antiguos sin detalle de juegos
+    a, b = int(m.get("Sets_A")), int(m.get("Sets_B"))
 
-                if guardar:
-                    # Validación de permisos en servidor, no solo en la interfaz.
-                    if not es_admin:
-                        if ya_jugado:
-                            st.error("Este partido ya tiene resultado. Contacta con el administrador si hay un error.")
-                            st.stop()
+    if not valid_score(a, b):
+        raise ValueError("Resultado de sets inválido.")
 
-                        if not participa_en_partido(jugador_actual, partido):
-                            st.error("No tienes permiso para modificar este partido.")
-                            st.stop()
+    return a, b, 0, 0       
 
-                    if not sets_a or not sets_b:
-                        st.error("Debes introducir ambos resultados.")
-                    elif not validar_resultado(sets_a, sets_b):
-                        st.error(
-                            "Resultado no válido. Solo se permiten "
-                            "2-0, 2-1, 0-2 o 1-2."
-                        )
-                    elif (
-                        len(separar_jugadores(jugadores_a)) != 2
-                        or len(separar_jugadores(jugadores_b)) != 2
-                    ):
-                        st.error("Cada pareja debe contener exactamente dos jugadores separados por /.")
-                    else:
-                        try:
-                            guardar_resultado(
-                                fila,
-                                int(sets_a),
-                                int(sets_b),
-                                columnas
-                            )
-                            st.success("Resultado guardado correctamente.")
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"No se pudo guardar el resultado: {e}")
+def calc_standings(phase, division, match_rows=None):
+    members = active_members(phase, division)
 
-
-def ordenar_jornadas(partidos):
-    valores = sorted(
-        {str(p["jornada"]) for p in partidos if p["jornada"]},
-        key=lambda x: (0, int(x)) if x.isdigit() else (1, x.lower())
-    )
-    return valores
-
-
-# =====================================================
-# 8. CALCULAR CLASIFICACIÓN INDIVIDUAL
-# =====================================================
-
-def calcular_clasificacion(partidos, lista_jugadores):
-    estadisticas = {}
-
-    for jugador in lista_jugadores:
-        estadisticas[jugador] = {
-            "PJ": 0,
-            "PG": 0,
-            "PP": 0,
-            "SF": 0,
-            "SC": 0,
-            "Puntos": 0
+    stats = {
+        p: {
+            "PJ": 0, "PG": 0, "PP": 0,
+            "SF": 0, "SC": 0,
+            "JF": 0, "JC": 0
         }
+        for p in members
+    }
 
-    avisos = []
+    warnings = []
+    rows = match_rows if match_rows is not None else matches
 
-    for p in partidos:
-        if not es_jugado(p["jugado"]):
+    for m in rows:
+        if norm(m.get("Fase")) != norm(phase):
+            continue
+        if norm(m.get("Division")) != norm(division):
+            continue
+        if not is_played(m):
             continue
 
         try:
-            sa = int(p["sets_a"])
-            sb = int(p["sets_b"])
-        except (ValueError, TypeError):
-            avisos.append(f"Partido {p['partido']}: resultado incompleto.")
+            sets_a, sets_b, games_a, games_b = get_match_stats(m)
+        except Exception as e:
+            warnings.append(f'{m.get("Partido_ID")}: {str(e)}')
             continue
 
-        if not (
-            (sa == 2 and sb in [0, 1])
-            or (sb == 2 and sa in [0, 1])
-        ):
-            avisos.append(f"Partido {p['partido']}: resultado inválido.")
+        ps = participants(m)
+
+        if len(ps) != 4 or len(set(map(norm_name, ps))) != 4:
+            warnings.append(f'{m.get("Partido_ID")}: jugadores incorrectos.')
             continue
 
-        pareja_a = separar_jugadores(p["jugadores_a"])
-        pareja_b = separar_jugadores(p["jugadores_b"])
-
-        if len(pareja_a) != 2 or len(pareja_b) != 2:
-            avisos.append(f"Partido {p['partido']}: parejas mal configuradas.")
+        if any(p not in stats for p in ps):
+            warnings.append(f'{m.get("Partido_ID")}: jugador fuera de la división.')
             continue
 
-        if len(set(pareja_a + pareja_b)) != 4:
-            avisos.append(f"Partido {p['partido']}: hay jugadores duplicados.")
-            continue
+        for p in ps:
+            stats[p]["PJ"] += 1
 
-        for jugador in pareja_a + pareja_b:
-            if jugador not in estadisticas:
-                estadisticas[jugador] = {
-                    "PJ": 0, "PG": 0, "PP": 0,
-                    "SF": 0, "SC": 0, "Puntos": 0
-                }
+        for p in ps[:2]:
+            stats[p]["SF"] += sets_a
+            stats[p]["SC"] += sets_b
+            stats[p]["JF"] += games_a
+            stats[p]["JC"] += games_b
 
-        victoria_a = sa > sb
-
-        for jugador in pareja_a:
-            estadisticas[jugador]["PJ"] += 1
-            estadisticas[jugador]["SF"] += sa
-            estadisticas[jugador]["SC"] += sb
-            if victoria_a:
-                estadisticas[jugador]["PG"] += 1
-                estadisticas[jugador]["Puntos"] += 3
+            if sets_a > sets_b:
+                stats[p]["PG"] += 1
             else:
-                estadisticas[jugador]["PP"] += 1
+                stats[p]["PP"] += 1
 
-        for jugador in pareja_b:
-            estadisticas[jugador]["PJ"] += 1
-            estadisticas[jugador]["SF"] += sb
-            estadisticas[jugador]["SC"] += sa
-            if not victoria_a:
-                estadisticas[jugador]["PG"] += 1
-                estadisticas[jugador]["Puntos"] += 3
+        for p in ps[2:]:
+            stats[p]["SF"] += sets_b
+            stats[p]["SC"] += sets_a
+            stats[p]["JF"] += games_b
+            stats[p]["JC"] += games_a
+
+            if sets_b > sets_a:
+                stats[p]["PG"] += 1
             else:
-                estadisticas[jugador]["PP"] += 1
+                stats[p]["PP"] += 1
 
-    columnas_vacias = [
-        "Pos.", "Jugador", "PJ", "PG", "PP", "Ratio",
-        "SF", "SC", "Diferencia", "Puntos"
-    ]
+    out = []
 
-    if not estadisticas:
-        return pd.DataFrame(columns=columnas_vacias), avisos
+    for player, s in stats.items():
+        diff_sets = s["SF"] - s["SC"]
+        diff_games = s["JF"] - s["JC"]
+        ratio = s["PG"] / s["PJ"] if s["PJ"] else 0
 
-    df = pd.DataFrame.from_dict(estadisticas, orient="index")
-    df.index.name = "Jugador"
-    df = df.reset_index()
-
-    df["Diferencia"] = df["SF"] - df["SC"]
-    df["Ratio_num"] = 0.0
-
-    con_partidos = df["PJ"] > 0
-    df.loc[con_partidos, "Ratio_num"] = (
-        df.loc[con_partidos, "PG"] / df.loc[con_partidos, "PJ"]
-    ) * 100
-
-    df = df.sort_values(
-        by=["Ratio_num", "Diferencia", "SF", "Jugador"],
-        ascending=[False, False, False, True]
-    ).reset_index(drop=True)
-
-    df.insert(0, "Pos.", range(1, len(df) + 1))
-    df["Ratio"] = df["Ratio_num"].map(lambda x: f"{x:.1f}%")
-    df = df.drop(columns=["Ratio_num"])
-
-    return df, avisos
-
-
-# =====================================================
-# 9. ADMINISTRACIÓN DE CUENTAS
-# =====================================================
-
-def crear_cuentas_faltantes(jugadores, usuarios_existentes):
-    usuarios_por_jugador = {
-        normalizar_nombre(u["jugador"])
-        for u in usuarios_existentes
-        if u["jugador"]
-    }
-    nombres_usuario = [u["usuario"] for u in usuarios_existentes]
-    nuevas_cuentas = []
-
-    for jugador in jugadores:
-        if normalizar_nombre(jugador) in usuarios_por_jugador:
-            continue
-
-        usuario = generar_usuario(jugador, nombres_usuario)
-        password = generar_password()
-
-        ws_usuarios.append_row([
-            usuario,
-            hash_password(password),
-            jugador,
-            "jugador",
-            "Si"
-        ])
-
-        nuevas_cuentas.append({
-            "Jugador": jugador,
-            "Usuario": usuario,
-            "Contraseña inicial": password
+        out.append({
+            "Jugador": player,
+            **s,
+            "Ratio_num": ratio,
+            "Ratio": f"{ratio*100:.1f}%",
+            "Diferencia_Sets": diff_sets,
+            "Juegos_Favor": s["JF"],
+            "Juegos_Contra": s["JC"],
+            "Diferencia_Juegos": diff_games
         })
-        nombres_usuario.append(usuario)
-        usuarios_por_jugador.add(normalizar_nombre(jugador))
 
-    return nuevas_cuentas
+    out.sort(
+        key=lambda x: (
+            -x["Ratio_num"],
+            -x["Diferencia_Sets"],
+            -x["Diferencia_Juegos"],
+            x["Jugador"].casefold()
+        )
+    )
 
+    for i, row in enumerate(out, 1):
+        row["Pos."] = i
 
-def restablecer_password(usuario_objetivo):
-    valores = ws_usuarios.get_all_values()
-    if not valores:
-        raise ValueError("La pestaña Usuarios está vacía.")
+    return pd.DataFrame(out), warnings
 
-    encabezados = [str(x).strip() for x in valores[0]]
-    columnas_usuarios = {
-        normalizar(nombre): i + 1
-        for i, nombre in enumerate(encabezados)
+def calc_historical():
+    stats = {
+        p: {
+            "PJ": 0, "PG": 0, "PP": 0,
+            "SF": 0, "SC": 0,
+            "JF": 0, "JC": 0
+        }
+        for p in players
     }
 
-    col_usuario = columnas_usuarios["usuario"]
-    col_hash = columnas_usuarios["password_hash"]
+    for m in matches:
+        if not is_played(m):
+            continue
 
-    for numero_fila, fila in enumerate(valores[1:], start=2):
-        valor_usuario = fila[col_usuario - 1] if len(fila) >= col_usuario else ""
-        if normalizar(valor_usuario) == normalizar(usuario_objetivo):
-            nueva_password = generar_password()
-            ws_usuarios.update_cell(
-                numero_fila,
-                col_hash,
-                hash_password(nueva_password)
-            )
-            return nueva_password
+        try:
+            sets_a, sets_b, games_a, games_b = get_match_stats(m)
+        except Exception:
+            continue
 
-    raise ValueError("No se ha encontrado el usuario.")
+        ps = participants(m)
 
+        if len(ps) != 4 or len(set(map(norm_name, ps))) != 4:
+            continue
 
-# =====================================================
-# 10. INTERFAZ DE LA APLICACIÓN
-# =====================================================
-
-st.caption(
-    f"Sesión: {'Administrador' if es_admin else jugador_actual}"
-)
-
-if es_admin:
-    tab_general, tab_clasificacion, tab_usuarios = st.tabs([
-        "📅 Calendario general",
-        "🏆 Clasificación",
-        "👥 Usuarios"
-    ])
-else:
-    tab_general, tab_mio, tab_clasificacion = st.tabs([
-        "📅 Calendario general",
-        "🙋 Mi calendario",
-        "🏆 Clasificación"
-    ])
-
-
-# -----------------------------------------------------
-# 10A. CALENDARIO GENERAL
-# -----------------------------------------------------
-
-with tab_general:
-    st.subheader("Calendario general")
-
-    jornadas = ordenar_jornadas(partidos)
-
-    if not jornadas:
-        st.info("Todavía no hay jornadas disponibles.")
-    else:
-        jornada = st.selectbox(
-            "Selecciona una jornada",
-            jornadas,
-            key="jornada_general"
-        )
-
-        partidos_jornada = [
-            p for p in partidos
-            if str(p["jornada"]) == str(jornada)
-        ]
-
-        jugados = sum(es_jugado(p["jugado"]) for p in partidos_jornada)
-
-        st.caption(
-            f"Jornada {jornada} · {jugados}/{len(partidos_jornada)} partidos jugados"
-        )
-        st.progress(jugados / len(partidos_jornada) if partidos_jornada else 0)
-
-        for p in partidos_jornada:
-            mostrar_partido(
-                p,
-                modo="admin" if es_admin else "general",
-                prefijo="general"
-            )
-
-
-# -----------------------------------------------------
-# 10B. CALENDARIO INDIVIDUAL
-# -----------------------------------------------------
-
-if not es_admin:
-    with tab_mio:
-        st.subheader(f"Mi calendario · {jugador_actual}")
-
-        mis_partidos = [
-            p for p in partidos
-            if participa_en_partido(jugador_actual, p)
-        ]
-
-        if not mis_partidos:
-            st.info("Todavía no tienes partidos asignados.")
-        else:
-            jornadas_mias = ordenar_jornadas(mis_partidos)
-            jornada_mia = st.selectbox(
-                "Filtrar por jornada",
-                ["Todas"] + jornadas_mias,
-                key="jornada_personal"
-            )
-
-            if jornada_mia == "Todas":
-                partidos_mostrar = mis_partidos
-            else:
-                partidos_mostrar = [
-                    p for p in mis_partidos
-                    if str(p["jornada"]) == str(jornada_mia)
-                ]
-
-            total_mios = len(mis_partidos)
-            jugados_mios = sum(es_jugado(p["jugado"]) for p in mis_partidos)
-
-            m1, m2 = st.columns(2)
-            m1.metric("Mis partidos", total_mios)
-            m2.metric("Jugados", f"{jugados_mios}/{total_mios}")
-
-            for p in partidos_mostrar:
-                mostrar_partido(
-                    p,
-                    modo="mi_calendario",
-                    prefijo="personal"
-                )
-
-
-# -----------------------------------------------------
-# 10C. CLASIFICACIÓN
-# -----------------------------------------------------
-
-with tab_clasificacion:
-    st.subheader("🏆 Clasificación individual")
-
-    df, avisos = calcular_clasificacion(partidos, lista_jugadores)
-
-    total_jugados = sum(es_jugado(p["jugado"]) for p in partidos)
-
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Partidos jugados", total_jugados)
-    m2.metric("Jugadores", len(df))
-    m3.metric("Pendientes", len(partidos) - total_jugados)
-
-    st.caption(
-        "Orden: ratio de victorias → diferencia de sets → sets a favor."
-    )
-
-    st.dataframe(
-        df[
-            [
-                "Pos.", "Jugador", "PJ", "PG", "PP",
-                "Ratio", "SF", "SC", "Diferencia", "Puntos"
-            ]
-        ],
-        use_container_width=True,
-        hide_index=True
-    )
-
-    if avisos:
-        with st.expander("⚠️ Revisar partidos con errores"):
-            for aviso in avisos:
-                st.warning(aviso)
-
-    st.caption(
-        "Los datos se calculan directamente desde los partidos "
-        "marcados como Jugado = Si."
-    )
-
-    if not es_admin:
-        estadistica_propia = df[
-            df["Jugador"].apply(
-                lambda x: normalizar_nombre(x) == normalizar_nombre(jugador_actual)
-            )
-        ]
-
-        if not estadistica_propia.empty:
-            st.divider()
-            st.subheader("Mis estadísticas")
-            st.dataframe(
-                estadistica_propia,
-                use_container_width=True,
-                hide_index=True
-            )
-
-
-# -----------------------------------------------------
-# 10D. PANEL DE ADMINISTRADOR
-# -----------------------------------------------------
-
-if es_admin:
-    with tab_usuarios:
-        st.subheader("Gestión de usuarios")
-
-        st.write(
-            "Desde aquí puedes generar las cuentas de los jugadores. "
-            "La pestaña Usuarios de Google Sheets se crea automáticamente."
-        )
-
-        cuentas_por_jugador = {
-            normalizar_nombre(u["jugador"])
-            for u in usuarios
-            if u["jugador"]
-        }
-        pendientes = [
-            j for j in lista_jugadores
-            if normalizar_nombre(j) not in cuentas_por_jugador
-        ]
-
-        st.metric("Cuentas creadas", len(usuarios))
-        st.metric("Jugadores pendientes de cuenta", len(pendientes))
-
-        if pendientes:
-            st.warning(
-                f"Hay {len(pendientes)} jugadores sin cuenta."
-            )
-
-            if st.button(
-                "Generar cuentas para todos los jugadores pendientes",
-                use_container_width=True
-            ):
-                try:
-                    nuevas = crear_cuentas_faltantes(lista_jugadores, usuarios)
-                    st.session_state["nuevas_credenciales"] = nuevas
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"No se pudieron crear las cuentas: {e}")
-        else:
-            st.success("Todos los jugadores tienen una cuenta.")
-
-        nuevas = st.session_state.get("nuevas_credenciales", [])
-        if nuevas:
-            st.divider()
-            st.subheader("Credenciales generadas")
-            st.warning(
-                "Copia o descarga estas contraseñas ahora y entrégalas "
-                "a cada jugador por privado. Por seguridad, no se guardan "
-                "en texto visible en Google Sheets."
-            )
-
-            df_credenciales = pd.DataFrame(nuevas)
-            st.dataframe(
-                df_credenciales,
-                use_container_width=True,
-                hide_index=True
-            )
-
-            csv = df_credenciales.to_csv(index=False).encode("utf-8-sig")
-            st.download_button(
-                "Descargar credenciales CSV",
-                data=csv,
-                file_name="credenciales_liga_padel.csv",
-                mime="text/csv",
-                use_container_width=True
-            )
-
-            if st.button("Ocultar credenciales de esta pantalla"):
-                st.session_state.pop("nuevas_credenciales", None)
-                st.rerun()
-
-        st.divider()
-        st.subheader("Cuentas existentes")
-
-        usuarios_actuales = leer_usuarios()
-        if usuarios_actuales:
-            df_usuarios = pd.DataFrame([
-                {
-                    "Usuario": u["usuario"],
-                    "Jugador": u["jugador"],
-                    "Activo": u["activo"]
+        for p in ps:
+            if p not in stats:
+                stats[p] = {
+                    "PJ": 0, "PG": 0, "PP": 0,
+                    "SF": 0, "SC": 0,
+                    "JF": 0, "JC": 0
                 }
-                for u in usuarios_actuales
-            ])
-            st.dataframe(
-                df_usuarios,
-                use_container_width=True,
-                hide_index=True
-            )
 
-            st.subheader("Restablecer contraseña")
-            opciones_usuarios = [
-                u["usuario"] for u in usuarios_actuales
-            ]
-            usuario_reset = st.selectbox(
-                "Selecciona el usuario",
-                opciones_usuarios,
-                key="usuario_reset"
-            )
+        for p in ps[:2]:
+            s = stats[p]
+            s["PJ"] += 1
+            s["SF"] += sets_a
+            s["SC"] += sets_b
+            s["JF"] += games_a
+            s["JC"] += games_b
 
-            if st.button("Generar nueva contraseña", use_container_width=True):
-                try:
-                    password_nueva = restablecer_password(usuario_reset)
-                    st.session_state["password_reset"] = {
-                        "usuario": usuario_reset,
-                        "password": password_nueva
-                    }
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"No se pudo restablecer la contraseña: {e}")
+            if sets_a > sets_b:
+                s["PG"] += 1
+            else:
+                s["PP"] += 1
 
-            reset = st.session_state.get("password_reset")
-            if reset:
-                st.success(
-                    f"Nueva contraseña para {reset['usuario']}: "
-                    f"**{reset['password']}**"
-                )
-                st.warning("Cópiala ahora y entrégala al jugador por privado.")
-                if st.button("Ocultar contraseña"):
-                    st.session_state.pop("password_reset", None)
-                    st.rerun()
+        for p in ps[2:]:
+            s = stats[p]
+            s["PJ"] += 1
+            s["SF"] += sets_b
+            s["SC"] += sets_a
+            s["JF"] += games_b
+            s["JC"] += games_a
+
+            if sets_b > sets_a:
+                s["PG"] += 1
+            else:
+                s["PP"] += 1
+
+    out = []
+
+    for p, s in stats.items():
+        ratio = s["PG"] / s["PJ"] if s["PJ"] else 0
+
+        out.append({
+            "Jugador": p,
+            **s,
+            "Ratio_num": ratio,
+            "Ratio": f"{ratio*100:.1f}%",
+            "Diferencia_Sets": s["SF"] - s["SC"],
+            "Juegos_Favor": s["JF"],
+            "Juegos_Contra": s["JC"],
+            "Diferencia_Juegos": s["JF"] - s["JC"]
+        })
+
+    out.sort(
+        key=lambda x: (
+            -x["Ratio_num"],
+            -x["Diferencia_Sets"],
+            -x["Diferencia_Juegos"],
+            x["Jugador"].casefold()
+        )
+    )
+
+    for i, r in enumerate(out, 1):
+        r["Pos."] = i
+
+    return pd.DataFrame(out)
+
+def update_match_row(row_number, updates):
+    current = W["Partidos"].row_values(row_number)
+    row = {
+        h: (current[i] if i < len(current) else "")
+        for i, h in enumerate(MATCH_HEADERS)
+    }
+    row.update(updates)
+    values = [[row.get(h, "") for h in MATCH_HEADERS]]
+    W["Partidos"].update(
+        range_name=f"A{row_number}:U{row_number}",
+        values=values
+    )
+
+def can_see_match(m):
+    return is_admin or norm_name(current_player) in {norm_name(p) for p in participants(m)}
+
+def show_match(m, allow_schedule=False, allow_result=False, key_prefix="match"):
+    row = m["_row"]
+    title = f"{m.get('Fase')} · {m.get('Division')} · Jornada {m.get('Jornada')}"
+    with st.container(border=True):
+        st.markdown(f"**{title}**")
+        when = " · ".join(x for x in [str(m.get("Fecha","")).strip(), str(m.get("Hora","")).strip(), str(m.get("Pista","")).strip()] if x)
+        if when: st.caption(when)
+        a1,a2,b1,b2 = [str(m.get(k,"")).strip() for k in ("Pareja_A_1","Pareja_A_2","Pareja_B_1","Pareja_B_2")]
+        if all([a1,a2,b1,b2]):
+            st.markdown(f"**{a1} + {a2}**  vs  **{b1} + {b2}**")
         else:
-            st.info("Todavía no se han generado cuentas.")
+            st.info("Partido pendiente de programación.")
+        if is_played(m):
+            st.success(f"Resultado: {format_match_score(m)}")
+        elif all([a1, a2, b1, b2]):
+            st.warning("Pendiente de resultado")
 
+        if allow_schedule and is_admin:
+            roster = active_members(str(m.get("Fase")), str(m.get("Division")))
+            options = [""] + roster
+            with st.form(f"schedule_{key_prefix}_{row}"):
+                st.caption("Programación del partido")
+                c1, c2, c3, c4 = st.columns(4)
+                values = [a1, a2, b1, b2]
+                keys = ["Pareja_A_1", "Pareja_A_2", "Pareja_B_1", "Pareja_B_2"]
+                chosen = []
+                for col, key, old in zip([c1, c2, c3, c4], keys, values):
+                    with col:
+                        chosen.append(st.selectbox(
+                            key.replace("_", " "),
+                            options,
+                            index=options.index(old) if old in options else 0,
+                            key=f"{key_prefix}_{row}_{key}"
+                        ))
 
-# =====================================================
-# 11. PIE DE PÁGINA Y CIERRE DE SESIÓN
-# =====================================================
+                c5, c6, c7 = st.columns(3)
+                with c5:
+                    date = st.text_input("Fecha (DD/MM/AAAA)", str(m.get("Fecha", "")), key=f"{key_prefix}_{row}_date")
+                with c6:
+                    time = st.text_input("Hora", str(m.get("Hora", "")), key=f"{key_prefix}_{row}_time")
+                with c7:
+                    court = st.text_input("Pista", str(m.get("Pista", "")), key=f"{key_prefix}_{row}_court")
+
+                save = st.form_submit_button("Guardar programación", use_container_width=True)
+
+            if save:
+                chosen_nonempty = [x for x in chosen if x]
+                if len(chosen_nonempty) not in (0, 4):
+                    st.error("Asigna los cuatro jugadores o deja el partido completamente vacío.")
+                elif len(set(map(norm_name, chosen_nonempty))) != len(chosen_nonempty):
+                    st.error("Un jugador no puede aparecer dos veces en el mismo partido.")
+                else:
+                    update_match_row(row, dict(zip(keys, chosen), Fecha=date, Hora=time, Pista=court))
+                    st.success("Programación guardada.")
+                    st.rerun()
+
+        if allow_result and (is_admin or (can_see_match(m) and not is_played(m))):
+            if all([a1, a2, b1, b2]):
+                with st.form(f"score_{key_prefix}_{row}"):
+                    st.caption("Resultado por sets")
+
+                    score_options = [""] + [str(x) for x in range(8)]
+                    current_values = {
+                        f"Set{i}_{side}": str(m.get(f"Set{i}_{side}", "")).strip()
+                        for i in range(1, 4)
+                        for side in ["A", "B"]
+                    }
+
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        st.markdown("**Pareja A**")
+                    with c2:
+                        st.markdown("**Pareja B**")
+
+                    set_values = {}
+                    for i in range(1, 4):
+                        st.markdown(f"**Set {i}**")
+                        ca, cb = st.columns(2)
+                        with ca:
+                            old_a = current_values[f"Set{i}_A"]
+                            set_values[f"Set{i}_A"] = st.selectbox(
+                                f"Juegos pareja A - Set {i}",
+                                score_options,
+                                index=score_options.index(old_a) if old_a in score_options else 0,
+                                key=f"{key_prefix}_{row}_set{i}_a"
+                            )
+                        with cb:
+                            old_b = current_values[f"Set{i}_B"]
+                            set_values[f"Set{i}_B"] = st.selectbox(
+                                f"Juegos pareja B - Set {i}",
+                                score_options,
+                                index=score_options.index(old_b) if old_b in score_options else 0,
+                                key=f"{key_prefix}_{row}_set{i}_b"
+                            )
+
+                    save_score = st.form_submit_button("Guardar resultado", use_container_width=True)
+
+                if save_score:
+                    if not is_admin and is_played(m):
+                        st.error("El partido ya tiene resultado. Contacta con el administrador.")
+                    else:
+                        try:
+                            sets, wins_a, wins_b = parse_match_score(set_values)
+
+                            updates = {
+                                **set_values,
+                                "Sets_A": str(wins_a),
+                                "Sets_B": str(wins_b),
+                                "Jugado": "Si"
+                            }
+
+                            update_match_row(row, updates)
+                            st.success("Resultado guardado.")
+                            st.rerun()
+
+                        except ValueError as e:
+                            st.error(str(e))
+def snapshot_phase(phase):
+    all_rows=[]
+    for div in DIVISIONS:
+        df,_=calc_standings(phase,div)
+        for _,r in df.iterrows():
+           all_rows.append([
+    "Fase", phase, div, r["Jugador"],
+    int(r["Pos."]), int(r["PJ"]), int(r["PG"]), int(r["PP"]),
+    float(r["Ratio_num"]),
+    int(r["SF"]), int(r["SC"]), int(r["Diferencia_Sets"]),
+    int(r["JF"]), int(r["JC"]), int(r["Diferencia_Juegos"]),
+    datetime.now().strftime("%d/%m/%Y %H:%M")
+])
+    ws=W["Clasificaciones"]
+    old=ws.get_all_values()
+    if old:
+        keep=[old[0]]+[r for r in old[1:] if len(r)>1 and norm(r[1])!=norm(phase)]
+        ws.clear()
+        ws.update(range_name="A1",values=keep)
+    if all_rows:
+        ws.append_rows(all_rows, value_input_option="USER_ENTERED")
+
+def close_phase(phase):
+    phase_matches=[m for m in matches if norm(m.get("Fase"))==norm(phase)]
+    if len(phase_matches)!=17:
+        raise ValueError(f"{phase}: se esperan 17 huecos de partido y hay {len(phase_matches)}.")
+    if not all(is_played(m) for m in phase_matches):
+        raise ValueError("No se puede cerrar: hay partidos sin resultado.")
+    expected={"D1":6,"D2":6,"D3":5}
+    rankings={}
+    for div,n in expected.items():
+        members=active_members(phase,div)
+        if len(members)!=n or len(set(map(norm_name,members)))!=n:
+            raise ValueError(f"{phase} {div}: se necesitan {n} jugadores distintos.")
+        div_matches=[m for m in phase_matches if norm(m.get("Division"))==norm(div)]
+        target = {"D1": 6, "D2": 6, "D3": 5}[div]
+        if len(div_matches)!=target:
+            raise ValueError(f"{phase} {div}: se esperan {target} partidos.")
+        counts={p:0 for p in members}
+        for m in div_matches:
+            ps=participants(m)
+            if len(ps)!=4 or len(set(map(norm_name,ps)))!=4 or any(p not in members for p in ps):
+                raise ValueError(f"{m.get('Partido_ID')}: asignación de jugadores incorrecta.")
+            for p in ps: counts[p]+=1
+        if any(v!=4 for v in counts.values()):
+            raise ValueError(f"{phase} {div}: cada jugador debe tener exactamente 4 partidos. Revisa: {counts}")
+        df,_=calc_standings(phase,div)
+        rankings[div]=df
+    snapshot_phase(phase)
+    phase_rows=W["Fases"].get_all_records()
+    phase_values=W["Fases"].get_all_values()
+    for idx,row in enumerate(phase_rows,start=2):
+        if norm(row.get("Fase"))==norm(phase):
+            W["Fases"].update_cell(idx,2,"Cerrada")
+    next_phase = PHASES[PHASES.index(phase)+1] if phase in PHASES and PHASES.index(phase)<2 else None
+    movements=[]
+    # Positions used for movement: D1 bottom two; D2 top two and bottom two; D3 top two.
+    d1=list(rankings["D1"]["Jugador"])
+    d2=list(rankings["D2"]["Jugador"])
+    d3=list(rankings["D3"]["Jugador"])
+    promote_d2=d2[:2]; relegate_d1=d1[-2:]
+    promote_d3=d3[:2]; relegate_d2=d2[-2:]
+    movements += [(p,"D1","D2","Descenso") for p in relegate_d1]
+    movements += [(p,"D2","D1","Ascenso") for p in promote_d2]
+    movements += [(p,"D2","D3","Descenso") for p in relegate_d2]
+    movements += [(p,"D3","D2","Ascenso") for p in promote_d3]
+    if next_phase:
+        next_rows=[]
+        next_d1=[p for p in d1 if p not in relegate_d1]+promote_d2
+        next_d2=[p for p in d2 if p not in promote_d2 and p not in relegate_d2]+promote_d3+relegate_d1
+        next_d3=[p for p in d3 if p not in promote_d3]+relegate_d2
+        for div,roster in [("D1",next_d1),("D2",next_d2),("D3",next_d3)]:
+            if len(roster)!={"D1":6,"D2":6,"D3":5}[div]:
+                raise ValueError(f"El movimiento genera un tamaño incorrecto en {div}.")
+            for p in roster:
+                origin="Ascenso" if p in promote_d2+promote_d3 else ("Descenso" if p in relegate_d1+relegate_d2 else "Continúa")
+                next_rows.append([next_phase,div,p,origin])
+        ws=W["Divisiones"]
+        existing=ws.get_all_values()
+        keep=[existing[0]]+[r for r in existing[1:] if not (len(r)>0 and norm(r[0])==norm(next_phase))]
+        ws.clear(); ws.update(range_name="A1",values=keep)
+        if next_rows: ws.append_rows(next_rows,value_input_option="USER_ENTERED")
+        for idx,row in enumerate(W["Fases"].get_all_records(),start=2):
+            if norm(row.get("Fase"))==norm(next_phase):
+                W["Fases"].update_cell(idx,2,"En curso")
+    return movements, next_phase
+
+# ----------------- Main navigation -----------------
+phase_selected = st.selectbox("Fase", phase_names, index=phase_names.index(default_phase) if default_phase in phase_names else 0)
+phase_matches = [m for m in matches if norm(m.get("Fase")) == norm(phase_selected)]
+if is_admin:
+    tabs = st.tabs(["📅 Calendario y programación","🏆 Clasificación de fase","📈 Histórico","🔁 Divisiones y movimientos","⚙️ Administración"])
+    tab_calendar,tab_standings,tab_history,tab_divisions,tab_admin=tabs
+else:
+    tabs = st.tabs(["🙋 Mi calendario","🏆 Clasificación de fase","📈 Histórico","🔁 Divisiones"])
+    tab_calendar,tab_standings,tab_history,tab_divisions=tabs
+
+with tab_calendar:
+    st.subheader("Calendario de la fase")
+    visible=[m for m in phase_matches if is_admin or can_see_match(m)]
+    if is_admin:
+        visible=phase_matches
+    if not visible:
+        st.info("Todavía no tienes partidos asignados en esta fase.")
+    for m in visible:
+        show_match(m,allow_schedule=is_admin,allow_result=True,key_prefix=f"cal_{phase_selected}")
+
+with tab_standings:
+    st.subheader(f"Clasificación · {phase_selected}")
+    selected_div = st.selectbox("División",DIVISIONS,key=f"div_stand_{phase_selected}")
+    df,warns=calc_standings(phase_selected,selected_div)
+    st.caption("Orden: porcentaje de victorias (PG/PJ) y, en caso de empate, diferencia de sets.")
+    if not is_admin:
+        st.info("La clasificación se calcula con los resultados registrados. Solo se muestran los jugadores de la división seleccionada.")
+    st.dataframe(
+    df[[
+        "Pos.", "Jugador", "PJ", "PG", "PP", "Ratio",
+        "SF", "SC", "Diferencia_Sets",
+        "JF", "JC", "Diferencia_Juegos"
+    ]].rename(columns={
+        "JF": "Juegos_Favor",
+        "JC": "Juegos_Contra"
+    }),
+    use_container_width=True,
+    hide_index=True
+)
+    for w in warns: st.warning(w)
+    if not is_admin:
+        own=df[df["Jugador"].apply(lambda x:norm_name(x)==norm_name(current_player))]
+        if not own.empty:
+            st.metric("Tu posición en la división",int(own.iloc[0]["Pos."]))
+
+with tab_history:
+    st.subheader("Clasificación histórica acumulada")
+    hist=calc_historical()
+    st.caption("Ratio histórico = victorias acumuladas / partidos jugados acumulados. Desempate: diferencia total de sets.")
+    st.dataframe(
+    hist[[
+        "Pos.", "Jugador", "PJ", "PG", "PP", "Ratio",
+        "SF", "SC", "Diferencia_Sets",
+        "JF", "JC", "Diferencia_Juegos"
+    ]].rename(columns={
+        "JF": "Juegos_Favor",
+        "JC": "Juegos_Contra"
+    }),
+    use_container_width=True,
+    hide_index=True
+)
+    if not is_admin:
+        own=hist[hist["Jugador"].apply(lambda x:norm_name(x)==norm_name(current_player))]
+        if not own.empty:
+            st.subheader("Tu historial")
+            st.dataframe(own[["Jugador","PJ","PG","PP","Ratio","SF","SC","Diferencia_Sets"]],use_container_width=True,hide_index=True)
+            personal=[m for m in matches if norm_name(current_player) in {norm_name(p) for p in participants(m)}]
+            if personal:
+                st.dataframe(pd.DataFrame([{"Fase":m["Fase"],"División":m["Division"],"Jornada":m["Jornada"],
+                    "Compañero":next((p for p in participants(m) if norm_name(p)!=norm_name(current_player) and
+                    ((norm_name(p)==norm_name(m.get("Pareja_A_2")) and norm_name(current_player)==norm_name(m.get("Pareja_A_1"))) or
+                     (norm_name(p)==norm_name(m.get("Pareja_A_1")) and norm_name(current_player)==norm_name(m.get("Pareja_A_2"))) or
+                     (norm_name(p)==norm_name(m.get("Pareja_B_2")) and norm_name(current_player)==norm_name(m.get("Pareja_B_1"))) or
+                     (norm_name(p)==norm_name(m.get("Pareja_B_1")) and norm_name(current_player)==norm_name(m.get("Pareja_B_2"))))),""),
+                    "Resultado":f'{m.get("Sets_A","")}-{m.get("Sets_B","")}' if is_played(m) else "Pendiente"} for m in personal]),use_container_width=True,hide_index=True)
+
+with tab_divisions:
+    st.subheader(f"Composición de divisiones · {phase_selected}")
+    for div in DIVISIONS:
+        roster=active_members(phase_selected,div)
+        with st.expander(f"{div} · {len(roster)} jugadores",expanded=(div=="D1")):
+            st.write(", ".join(roster) if roster else "Pendiente de definir.")
+    if is_admin:
+        st.caption("Los ascensos y descensos se aplican al cerrar la fase, con los resultados definitivos.")
+
+if is_admin:
+    with tab_admin:
+        st.subheader("Administración")
+        st.markdown("**Cerrar fase y aplicar ascensos/descensos**")
+        st.warning("Esta acción valida los 17 resultados, los 4 partidos por jugador y las plantillas 5/6/6. Después guarda la clasificación y prepara la fase siguiente.")
+        if st.button(f"Cerrar {phase_selected} y procesar movimientos",type="primary",use_container_width=True):
+            try:
+                moves,next_phase=close_phase(phase_selected)
+                st.success(f"{phase_selected} cerrada correctamente.")
+                if next_phase: st.success(f"Se han creado las divisiones de {next_phase}.")
+                else: st.info("Es la última fase. Se ha guardado la clasificación final; los movimientos quedan como referencia para la siguiente temporada.")
+                st.dataframe(pd.DataFrame(moves,columns=["Jugador","Desde","Hacia","Movimiento"]),use_container_width=True,hide_index=True)
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+        st.divider()
+        st.subheader("Cuentas de jugadores")
+        existing_players={norm_name(u["jugador"]) for u in users if u["jugador"]}
+        missing=[p for p in players if norm_name(p) not in existing_players]
+        if missing and st.button("Crear cuentas para jugadores pendientes"):
+            created=[]
+            for p in missing:
+                username=gen_username(p,[u["usuario"] for u in users]+[x["Usuario"] for x in created])
+                password=gen_password()
+                W["Usuarios"].append_row([username,hash_password(password),p,"jugador","Si"])
+                created.append({"Jugador":p,"Usuario":username,"Contraseña temporal":password})
+            st.session_state["new_accounts"]=created
+            st.rerun()
+        if st.session_state.get("new_accounts"):
+            st.warning("Entrega las contraseñas temporales de forma privada. No se guardan en texto plano.")
+            st.dataframe(pd.DataFrame(st.session_state["new_accounts"]),use_container_width=True,hide_index=True)
+            csv= pd.DataFrame(st.session_state["new_accounts"]).to_csv(index=False).encode("utf-8-sig")
+            st.download_button("Descargar credenciales CSV",csv,"credenciales_liga.csv","text/csv")
+        accounts=read_users()
+        if accounts:
+            st.dataframe(pd.DataFrame([{"Usuario":u["usuario"],"Jugador":u["jugador"],"Activo":u["activo"]} for u in accounts]),use_container_width=True,hide_index=True)
+            user_to_reset=st.selectbox("Restablecer contraseña de", [u["usuario"] for u in accounts])
+            if st.button("Generar contraseña nueva"):
+                vals=W["Usuarios"].get_all_values()
+                for i,row in enumerate(vals[1:],start=2):
+                    if row and norm(row[0])==norm(user_to_reset):
+                        pw=gen_password()
+                        W["Usuarios"].update_cell(i,2,hash_password(pw))
+                        st.session_state["reset_pw"]={"user":user_to_reset,"pw":pw}
+                        break
+                st.rerun()
+        if st.session_state.get("reset_pw"):
+            st.success(f"Contraseña temporal para {st.session_state['reset_pw']['user']}: {st.session_state['reset_pw']['pw']}")
+        st.divider()
+        st.subheader("Estado de las fases")
+        st.dataframe(pd.DataFrame([{"Fase":r.get("Fase"),"Estado":r.get("Estado")} for r in phases]),use_container_width=True,hide_index=True)
 
 st.divider()
-
 if st.button("Cerrar sesión"):
     st.session_state.clear()
     st.rerun()
-
 st.caption("Liga de Pádel Roceña · Datos sincronizados con Google Sheets")
