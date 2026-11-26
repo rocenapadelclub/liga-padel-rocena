@@ -256,7 +256,7 @@ def format_match_score(data):
         return f"{detail}  ({wins_a}-{wins_b})"
     except Exception:
         return "Pendiente de resultado"
- def get_match_stats(m):
+def get_match_stats(m):
     set_keys = [
         "Set1_A", "Set1_B", "Set2_A",
         "Set2_B", "Set3_A", "Set3_B"
